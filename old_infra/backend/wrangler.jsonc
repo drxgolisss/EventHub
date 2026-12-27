@@ -1,0 +1,35 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bespin",
+  "workers_dev": true,
+  "preview_urls": false,
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "secrets": {
+    "required": ["TELEGRAM_BOT_TOKEN", "TELEGRAM_WEBHOOK_SECRET"]
+  },
+  "assets": {
+    "directory": "../dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/telegram/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "bespin",
+      "database_id": "4428ff2d-be17-4012-882e-0660f506e9ae",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "TELEGRAM_WEB_APP_URL": "https://bespin.bespin-tournaments.workers.dev",
+    "ORGANIZER_TELEGRAM_USERNAME": "Alex_Mienko",
+    "TELEGRAM_BOT_URL": "https://t.me/BespinBot",
+    "CHALLENGE_COMMUNITY_CHAT_ID": "-1004257406854",
+    "CHALLENGE_COMMUNITY_TOPIC_ID": "34"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "bespin",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config frontend/vite.config.ts",
+    "build": "tsc -b && vite build --config frontend/vite.config.ts",
+    "preview": "vite preview --config frontend/vite.config.ts",
+    "test": "vitest run --config vitest.config.ts",
+    "test:watch": "vitest --config vitest.config.ts",
+    "data:import": "node scripts/import-ranking-data.mjs",
+    "data:head-to-head": "node scripts/build-head-to-head-data.mjs",
+    "worker:dev": "wrangler dev --config backend/wrangler.jsonc",
+    "worker:types": "wrangler types --config backend/wrangler.jsonc",
+    "postdata:import": "node scripts/build-head-to-head-data.mjs"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "vite": "latest",
+    "react": "latest",
+    "react-dom": "latest"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "latest",
+    "@types/react": "latest",
+    "@types/react-dom": "latest",
+    "typescript": "latest",
+    "vitest": "latest",
+    "wrangler": "latest"
+  }
+}
