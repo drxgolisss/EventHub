@@ -1,0 +1,105 @@
+import { readFile } from "node:fs/promises";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import worker from "../src/index";
+
+const origin = "https://event-hub.test";
+const runtime = new Miniflare(convertV4MiniflareOptions({
+  modules: true,
+  script: "export default { fetch: () => new Response() }",
+  d1Databases: { DB: "event-hub-events-test" },
+}));
+let db: Awaited<ReturnType<typeof runtime.getD1Database>>;
+
+beforeAll(async () => {
+  db = await runtime.getD1Database("DB");
+  for (const name of ["0001_clubs.sql", "0002_events.sql"]) {
+    const sql = await readFile(new URL("../migrations/" + name, import.meta.url), "utf8");
+    const statements = sql.split(";").map(part => part.trim()).filter(Boolean);
+    await db.batch(statements.map(statement => db.prepare(statement)));
+  }
+}, 20000);
+afterAll(async () => { await runtime.dispose(); });
+
+function request(path: string, method = "GET", data?: unknown, cookie?: string, localLoginEnabled = true, requestOrigin: string | null = origin) {
+  const headers = new Headers();
+  if (cookie) headers.set("Cookie", cookie);
+  if (requestOrigin) headers.set("Origin", requestOrigin);
+  if (data !== undefined) headers.set("Content-Type", "application/json");
+  return worker.fetch(new Request(origin + path, {
+    method, headers, body: data === undefined ? undefined : JSON.stringify(data),
+  }), { DB: db, LOCAL_AUTH_ENABLED: localLoginEnabled ? "true" : undefined });
+}
+async function login(name: string) {
+  const response = await request("/api/auth/local", "POST", { name });
+  expect(response.status).toBe(201);
+  const setCookie = response.headers.get("Set-Cookie")!;
+  expect(setCookie).toContain("HttpOnly");
+  expect(setCookie).toContain("SameSite=Lax");
+  expect(setCookie).toContain("Secure");
+  return { cookie: setCookie.split(";")[0], user: (await response.json()).user };
+}
+function draft(clubId: string, templateId: string, overrides: Record<string, unknown> = {}) {
+  const future = (hours: number) => new Date(Date.now() + hours * 3600000).toISOString();
+  return { clubId, templateId, title: "Campus Badminton Open", venue: "North Sports Hall", registrationClosesAt: future(24), checkInClosesAt: future(25), startsAt: future(26), ...overrides };
+}
+
+test("local login is explicitly enabled and mutations require the same origin", async () => {
+  expect((await request("/api/auth/local", "POST", { name: "Blocked" }, undefined, false)).status).toBe(404);
+  expect((await request("/api/auth/local", "POST", { name: "Blocked" }, undefined, true, null)).status).toBe(403);
+  expect((await request("/api/auth/local", "POST", { name: "Blocked" }, undefined, true, "https://other.test")).status).toBe(403);
+  expect((await request("/api/clubs", "POST", { name: "Club", timezone: "UTC" })).status).toBe(401);
+});
+
+test("sessions identify their user, expire, and are revoked by logout", async () => {
+  const account = await login("Maya");
+  const profile = await (await request("/api/me", "GET", undefined, account.cookie)).json();
+  expect(profile.user).toEqual(account.user);
+  await db.prepare("UPDATE sessions SET expires_at=? WHERE user_id=?").bind("2000-01-01T00:00:00.000Z", account.user.id).run();
+  expect((await (await request("/api/me", "GET", undefined, account.cookie)).json()).user).toBeNull();
+  const active = await login("Maya active");
+  expect((await request("/api/auth/logout", "POST", undefined, active.cookie)).status).toBe(200);
+  expect((await (await request("/api/me", "GET", undefined, active.cookie)).json()).user).toBeNull();
+});
+
+test("club roles, template snapshots and publication follow the organizer workflow", async () => {
+  const owner = await login("Organizer");
+  const outsider = await login("Other club organizer");
+  const member = await login("Player");
+  const created = await request("/api/clubs", "POST", { name: "Campus Club", timezone: "Europe/Warsaw" }, owner.cookie);
+  expect(created.status).toBe(201);
+  const clubId = (await created.json()).id;
+  const profile = await (await request("/api/me", "GET", undefined, owner.cookie)).json();
+  expect(profile.memberships).toContainEqual({ club_id: clubId, name: "Campus Club", role: "OWNER" });
+  expect((await request("/api/clubs", "POST", { name: "Invalid", timezone: "Bad/Zone" }, owner.cookie)).status).toBe(400);
+  expect((await request(`/api/clubs/${clubId}/templates`, "POST", { name: "Singles", capacity: 16 }, outsider.cookie)).status).toBe(403);
+  const templateResponse = await request(`/api/clubs/${clubId}/templates`, "POST", { name: "Singles", capacity: 16 }, owner.cookie);
+  expect(templateResponse.status).toBe(201);
+  const templateId = (await templateResponse.json()).id;
+  expect((await request("/api/events", "POST", draft(clubId, templateId), outsider.cookie)).status).toBe(403);
+  expect((await request("/api/events", "POST", draft(clubId, "foreign-template"), owner.cookie)).status).toBe(404);
+  const malformed = new Request(origin + "/api/clubs", {method:"POST", headers:{Origin:origin,Cookie:owner.cookie,"Content-Type":"application/json"},body:"{"});
+  expect((await worker.fetch(malformed,{DB:db})).status).toBe(400);
+  expect((await request("/api/events", "POST", draft(clubId, templateId, { checkInClosesAt: new Date().toISOString() }), owner.cookie)).status).toBe(400);
+  expect((await request("/api/events", "POST", draft(clubId, templateId, { capacity: 0 }), owner.cookie)).status).toBe(400);
+  const eventResponse = await request("/api/events", "POST", draft(clubId, templateId), owner.cookie);
+  expect(eventResponse.status).toBe(201);
+  const eventId = (await eventResponse.json()).id;
+  expect((await (await request("/api/events")).json()).events.map((event: {id:string}) => event.id)).not.toContain(eventId);
+  const ownedEvents = (await (await request("/api/events", "GET", undefined, owner.cookie)).json()).events;
+  expect(ownedEvents).toContainEqual(expect.objectContaining({ id: eventId, status: "DRAFT", capacity: 16 }));
+  await db.prepare("UPDATE templates SET settings=?,version=2 WHERE id=?").bind(JSON.stringify({capacity:32}),templateId).run();
+  const saved = await db.prepare("SELECT template_snapshot,capacity FROM events WHERE id=?").bind(eventId).first();
+  expect(JSON.parse(saved!.template_snapshot as string)).toEqual({version:1,settings:{capacity:16}});
+  expect(saved!.capacity).toBe(16);
+  expect((await request(`/api/clubs/${clubId}/members`, "POST", { userId: member.user.id, role: "MEMBER" }, owner.cookie)).status).toBe(200);
+  expect((await request(`/api/events/${eventId}/publish`, "POST", undefined, member.cookie)).status).toBe(403);
+  expect((await request(`/api/clubs/${clubId}/members`, "POST", { userId: outsider.user.id, role: "ORGANIZER" }, member.cookie)).status).toBe(403);
+  const expiredResponse = await request("/api/events", "POST", draft(clubId, templateId), owner.cookie);
+  const expiredId = (await expiredResponse.json()).id;
+  await db.prepare("UPDATE events SET registration_closes_at=? WHERE id=?").bind("2000-01-01T00:00:00.000Z",expiredId).run();
+  expect((await request(`/api/events/${expiredId}/publish`, "POST", undefined, owner.cookie)).status).toBe(409);
+  expect((await request(`/api/events/${eventId}/publish`, "POST", undefined, owner.cookie)).status).toBe(200);
+  expect((await request(`/api/events/${eventId}/publish`, "POST", undefined, owner.cookie)).status).toBe(409);
+  expect((await (await request("/api/events")).json()).events).toContainEqual(expect.objectContaining({id:eventId,status:"PUBLISHED"}));
+});

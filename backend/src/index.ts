@@ -1,7 +1,9 @@
+import { application, HttpError } from "./modules/application";
 import { healthPath, type ApiErrorResponse, type HealthResponse } from "../../shared/api";
 
 interface Env {
   DB: D1Database;
+  LOCAL_AUTH_ENABLED?: string;
 }
 
 function apiError(
@@ -19,7 +21,12 @@ function apiError(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (new URL(request.url).pathname !== healthPath) {
-      return apiError(404, "NOT_FOUND", "API route not found.");
+      try { return await application(request, env); }
+      catch (error) {
+        if (error instanceof HttpError) return apiError(error.status, error.code, error.message);
+        console.error("API request failed", error);
+        return apiError(500, "INTERNAL_ERROR", "The request could not be completed.");
+      }
     }
     if (request.method !== "GET") {
       return apiError(405, "METHOD_NOT_ALLOWED", "Use GET for this route.", { Allow: "GET" });

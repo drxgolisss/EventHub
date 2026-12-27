@@ -218,3 +218,35 @@ also requires Worker bindings, local secrets and D1 migrations; follow the
 Baseline verification for legacy commit `192b98f`: 8 test files / 56 tests passed,
 and the TypeScript checks and production frontend build passed. This does not
 verify the production deployment or a full Telegram/D1 user journey.
+
+## Stage 2 local workflow
+
+Apply migrations with `npm run db:migrate`, copy `.dev.vars.example` to
+`.dev.vars`, then run `npm run dev`. Local login creates a new development
+identity with a one-day HttpOnly session. Keep the browser session to retain access
+to its clubs. The displayed user ID lets a club owner add another existing local
+user as a member or organizer.
+
+A club creator becomes its owner. Owners and organizers can create immutable
+published template versions, create event drafts and publish future events.
+Participants see published events. Organizers also see drafts for their clubs.
+Draft settings retain the template snapshot and explicit capacity override.
+The local login endpoint is disabled unless `LOCAL_AUTH_ENABLED=true`.
+A public deployment needs an external identity provider and account recovery.
+
+| Endpoint | Action |
+| --- | --- |
+| `GET /api/me` | Current session, memberships and local login availability |
+| `POST /api/auth/local` | Create local identity and session with a display name |
+| `POST /api/auth/logout` | Invalidate the current session |
+| `POST /api/clubs` | Create a club and owner membership |
+| `POST /api/clubs/:id/members` | Owner assigns MEMBER or ORGANIZER by user ID |
+| `GET /api/clubs/:id/templates` | Organizer lists club templates |
+| `POST /api/clubs/:id/templates` | Organizer publishes a template with capacity |
+| `GET /api/events` | Published events plus authorized club drafts |
+| `POST /api/events` | Organizer creates a validated draft from a club template |
+| `POST /api/events/:id/publish` | Organizer publishes a draft while registration is open |
+
+Mutations require a matching Origin header. Deadlines are ISO timestamps with
+explicit timezone, normalized to UTC. The database enforces deadline ordering,
+capacity bounds and club membership uniqueness.

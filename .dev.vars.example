@@ -1,0 +1,2 @@
+# Local development identities only. Keep disabled in deployed environments.
+LOCAL_AUTH_ENABLED=true
