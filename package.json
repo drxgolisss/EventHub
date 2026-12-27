@@ -1,0 +1,30 @@
+{
+  "name": "event-hub",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "npm run build && wrangler dev --local --ip 127.0.0.1 --port 8787",
+    "db:migrate": "wrangler d1 migrations apply DB --local",
+    "typecheck": "tsc -p frontend && tsc -p backend",
+    "build": "npm run typecheck && vite build",
+    "test": "vitest run backend/test"
+  },
+  "dependencies": {
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260907.1",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
+    "@vitejs/plugin-react": "6.1.1",
+    "miniflare": "5.20260903.0-alpha",
+    "typescript": "7.0.2",
+    "vite": "8.2.2",
+    "vitest": "5.0.0",
+    "wrangler": "4.129.0"
+  }
+}

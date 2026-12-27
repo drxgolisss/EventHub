@@ -7,7 +7,10 @@ a freed place, attend organizer check-in, and view the final standings.
 
 ## Current status
 
-This repository currently contains the **legacy Bespin application** in
+The Event Hub foundation runs locally with a React entry point, a Worker API
+and a separate D1 database. The product workflows below are planned.
+
+The repository also contains the **legacy Bespin application** in
 [`old_infra/`](old_infra/README.md). It is a Telegram Mini App for billiards,
 built with React, TypeScript, Cloudflare Workers and D1. It already includes
 registration, organizer actions, tournament brackets, scoring, rankings and
@@ -89,8 +92,7 @@ candidates; billiards scoring and elimination rules need validation for the chos
 pilot sport. Keep demo fixtures separate from real API persistence.
 
 Use a separate local database and a separate deployment configuration for Event Hub.
-Do not apply new migrations to the existing Bespin production database. No new
-deployment or production data migration is part of this documentation change.
+Apply Event Hub migrations only to the separate Event Hub database.
 
 ## Data and rules
 
@@ -168,9 +170,38 @@ Pilot measurements: vacancies refilled before registration closes, manual
 organizer follow-ups, and the proportion of confirmed entrants who check in.
 These are proposed measurements, not validated product results.
 
-## Run the existing application
+## Run Event Hub locally
 
-Only the legacy application is runnable today:
+From the repository root with Node.js 22.12 or newer:
+
+```sh
+npm ci
+npm run db:migrate
+npm run dev
+```
+
+Open `http://127.0.0.1:8787`. The dev command builds the frontend and serves it
+with the Worker on the same origin. Restart it after editing frontend code
+to rebuild the static assets. Wrangler stores the local Event Hub database
+under the root `.wrangler/` directory.
+
+`npm test` exercises the HTTP handler using an isolated Miniflare D1 database.
+`npm run build` checks the frontend and backend types and builds the frontend.
+
+The initial contract lives in [shared/api.ts](shared/api.ts).
+The frontend calls `GET /api/health` to check whether the API can query the
+migrated database. An empty clubs table is sufficient.
+
+| HTTP result | JSON response |
+| --- | --- |
+| `200 OK` | `{"status":"ok"}` |
+| `503 Service Unavailable` | Error with code `DATABASE_UNAVAILABLE` |
+| `405 Method Not Allowed` | Error with code `METHOD_NOT_ALLOWED` and `Allow: GET` header |
+| `404 Not Found` | Error with code `NOT_FOUND` for unknown API paths |
+
+Errors use the envelope `{"error":{"code":"…","message":"…"}}`.
+
+## Run legacy Bespin
 
 ```sh
 cd old_infra

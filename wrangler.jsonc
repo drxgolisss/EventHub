@@ -1,0 +1,18 @@
+{
+  "name": "event-hub-local",
+  "main": "backend/src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": false,
+  "assets": {
+    "directory": "./dist",
+    "run_worker_first": ["/api", "/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "event-hub-local",
+      "database_id": "d868e3ad-7231-4922-a959-825fd3b83cfe",
+      "migrations_dir": "backend/migrations"
+    }
+  ]
+}
