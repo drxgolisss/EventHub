@@ -3,6 +3,7 @@
   "main": "backend/src/index.ts",
   "compatibility_date": "2026-09-01",
   "workers_dev": false,
+  "vars": { "APP_ENV": "local" },
   "triggers": { "crons": ["* * * * *"] },
   "assets": {
     "directory": "./dist",

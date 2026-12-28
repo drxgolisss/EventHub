@@ -1,6 +1,6 @@
 import { entryRoutes, isEntryRoute, processDeadlines } from "./entries";
 import type { ApiErrorResponse } from "../../../shared/api";
-export interface AppEnv { DB: D1Database; LOCAL_AUTH_ENABLED?: string }
+export interface AppEnv { DB: D1Database; LOCAL_AUTH_ENABLED?: string; APP_ENV?: string }
 export class HttpError extends Error {
   constructor(public status: number, public code: ApiErrorResponse["error"]["code"], message: string) { super(message); }
 }
@@ -48,10 +48,10 @@ export async function application(request: Request, env: AppEnv): Promise<Respon
   const user = await identity(request,env);
   if (path === "/api/me" && method === "GET") {
     const memberships = user ? (await env.DB.prepare("SELECT m.club_id,c.name,m.role FROM memberships m JOIN clubs c ON c.id=m.club_id WHERE user_id=?").bind(user.id).all()).results : [];
-    return json({user,memberships,localLoginEnabled:env.LOCAL_AUTH_ENABLED === "true"});
+    return json({user,memberships,localLoginEnabled:env.APP_ENV === "local" && env.LOCAL_AUTH_ENABLED === "true"});
   }
   if (path === "/api/auth/local" && method === "POST") {
-    if (env.LOCAL_AUTH_ENABLED !== "true") fail(404,"NOT_FOUND","Local login is disabled.");
+    if (env.APP_ENV !== "local" || env.LOCAL_AUTH_ENABLED !== "true") fail(404,"NOT_FOUND","Local login is disabled.");
     const data = await body(request);
     const id = crypto.randomUUID(), token = crypto.randomUUID();
     const name = text(data.name,"Name");

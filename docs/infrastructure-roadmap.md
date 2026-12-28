@@ -5,6 +5,11 @@ Prepared 28 December 2026. Starting point: Piotr's `piotr/app-foundation`, commi
 `codex/infrastructure-roadmap`. This document proposes work; it does not deploy
 resources or imply that the proposed modules already exist.
 
+Phase 1 implementation has started on this branch. Automated checks, explicit
+remote configuration generation, guarded release workflows and recovery/smoke
+checks are described in [the deployment guide](deployment.md). Remote provisioning,
+repository protection and a verified live staging deployment still require setup.
+
 ## Goal and scope
 
 Build a dependable, affordable tournament platform that can serve a web client

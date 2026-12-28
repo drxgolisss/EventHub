@@ -24,7 +24,7 @@ function request(path: string, method = "GET", data?: unknown, cookie?: string, 
   if (data !== undefined) headers.set("Content-Type", "application/json");
   return worker.fetch(new Request(origin + path, {
     method, headers, body: data === undefined ? undefined : JSON.stringify(data),
-  }), { DB: db, LOCAL_AUTH_ENABLED: localLoginEnabled ? "true" : undefined });
+  }), { DB: db, APP_ENV: "local", LOCAL_AUTH_ENABLED: localLoginEnabled ? "true" : undefined });
 }
 async function login(name: string) {
   const response = await request("/api/auth/local", "POST", { name });
@@ -45,6 +45,19 @@ test("local login is explicitly enabled and mutations require the same origin", 
   expect((await request("/api/auth/local", "POST", { name: "Blocked" }, undefined, true, null)).status).toBe(403);
   expect((await request("/api/auth/local", "POST", { name: "Blocked" }, undefined, true, "https://other.test")).status).toBe(403);
   expect((await request("/api/clubs", "POST", { name: "Club", timezone: "UTC" })).status).toBe(401);
+});
+
+test("test login fails closed outside local development even if its flag is enabled", async () => {
+  for (const environment of [undefined, "staging", "production"]) {
+    const env = { DB: db, APP_ENV: environment, LOCAL_AUTH_ENABLED: "true" };
+    const response = await worker.fetch(new Request(origin + "/api/auth/local", {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Must not be created" }),
+    }), env);
+    expect(response.status).toBe(404);
+    const profile = await worker.fetch(new Request(origin + "/api/me"), env);
+    expect((await profile.json()).localLoginEnabled).toBe(false);
+  }
 });
 
 test("sessions identify their user, expire, and are revoked by logout", async () => {

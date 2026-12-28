@@ -5,6 +5,8 @@ import { healthPath, type ApiErrorResponse, type HealthResponse } from "../../sh
 interface Env {
   DB: D1Database;
   LOCAL_AUTH_ENABLED?: string;
+  APP_ENV?: string;
+  RELEASE_SHA?: string;
 }
 
 function apiError(
@@ -42,7 +44,11 @@ export default {
     }
 
     const body: HealthResponse = { status: "ok" };
-    return Response.json(body, { headers: { "Cache-Control": "no-store" } });
+    return Response.json(body, { headers: {
+      "Cache-Control": "no-store",
+      "X-EventHub-Environment": env.APP_ENV ?? "unknown",
+      "X-EventHub-Revision": env.RELEASE_SHA ?? "development",
+    } });
   },
   async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
     context.waitUntil(runScheduledJobs(env.DB));

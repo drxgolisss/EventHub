@@ -24,7 +24,7 @@ function request(path: string, method = "GET", cookie?: string, data?: unknown) 
   if (data !== undefined) headers.set("Content-Type", "application/json");
   return worker.fetch(new Request(origin + path, {
     method, headers, body: data === undefined ? undefined : JSON.stringify(data),
-  }), { DB: db, LOCAL_AUTH_ENABLED: "true" });
+  }), { DB: db, APP_ENV: "local", LOCAL_AUTH_ENABLED: "true" });
 }
 async function login(name: string) {
   const response = await request("/api/auth/local", "POST", undefined, { name });

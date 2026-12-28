@@ -2,6 +2,8 @@
 
 For the production infrastructure, mobile release and future club subscriptions
 plan, see [the infrastructure roadmap](docs/infrastructure-roadmap.md).
+For CI, staging/production configuration, account setup and release/recovery
+instructions, see [the deployment guide](docs/deployment.md).
 
 Event Hub helps university sports clubs run recurring tournaments from registration
 to published standings. Its first proposed pilot is a singles tournament: a player

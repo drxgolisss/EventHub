@@ -10,7 +10,11 @@
     "db:migrate": "wrangler d1 migrations apply DB --local",
     "typecheck": "tsc -p frontend && tsc -p backend",
     "build": "npm run typecheck && vite build",
-    "test": "vitest run backend/test"
+    "test": "vitest run backend/test",
+    "test:deployment": "node --test scripts/test/*.test.mjs",
+    "check": "npm run build && npm test && npm run test:deployment",
+    "deploy:dry-run": "node scripts/deploy.mjs dry-run",
+    "deploy:release": "node scripts/deploy.mjs release"
   },
   "dependencies": {
     "@tanstack/react-query": "5.90.21",

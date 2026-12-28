@@ -50,6 +50,16 @@ test("unknown API routes return a JSON 404", async () => {
   expect(await response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
 });
 
+test("readiness identifies the deployed environment and revision", async () => {
+  const revision = "a".repeat(40);
+  const response = await worker.fetch(new Request("https://event-hub.test/api/health"), {
+    DB: db, APP_ENV: "staging", RELEASE_SHA: revision,
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-EventHub-Environment")).toBe("staging");
+  expect(response.headers.get("X-EventHub-Revision")).toBe(revision);
+});
+
 test("the readiness endpoint only accepts GET", async () => {
   const response = await request(healthPath, "POST");
   expect(response.status).toBe(405);

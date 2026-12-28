@@ -1,0 +1,10 @@
+{
+  "staging": {
+    "workerName": "event-hub-staging",
+    "databaseName": "event-hub-staging"
+  },
+  "production": {
+    "workerName": "event-hub-production",
+    "databaseName": "event-hub-production"
+  }
+}
