@@ -19,3 +19,13 @@ code { overflow-wrap: anywhere; }
 .error { background: #fff0ef; border: 1px solid #cf756d; color: #8d2921; padding: 14px; border-radius: 6px; }
 .events { display: grid; gap: 16px; }
 article { border-top: 1px solid #d5e2e4; padding-top: 12px; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.secondary { background: white; color: #116a76; margin: 8px 8px 0 0; }
+.entry-status { font-weight: 700; }
+.entries { display: grid; gap: 16px; }
+.notifications, .roster { list-style: none; padding: 0; }
+.notifications li, .roster li { padding: 12px 0; border-top: 1px solid #d5e2e4; }
+.notifications p { margin: 0 0 6px; }
+time { font-size: .9rem; }
+.roster li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }

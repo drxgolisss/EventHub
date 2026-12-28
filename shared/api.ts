@@ -31,6 +31,10 @@ export interface EventRecord {
   check_in_closes_at: string;
   starts_at: string;
   status: "DRAFT" | "PUBLISHED";
+  registration_closed?: boolean;
+  confirmed_count?: number;
+  offered_count?: number;
+  waitlisted_count?: number;
 }
 export interface CreateEventRequest {
   clubId: string;
@@ -47,4 +51,28 @@ export interface TemplateRecord {
   name: string;
   version: number;
   settings: { capacity: number };
+}
+
+export type EntryStatus = "CONFIRMED" | "WAITLISTED" | "OFFERED" | "WITHDRAWN" | "CANCELLED";
+export interface EntryOffer { id: string; expires_at: string }
+export interface ParticipantEntry {
+  id: string;
+  event_id: string;
+  event_title: string;
+  status: EntryStatus;
+  offer: EntryOffer | null;
+}
+export interface OrganizerEntry {
+  id: string;
+  user_id: string;
+  user_name: string;
+  status: EntryStatus;
+  registered_at: string;
+  offer: EntryOffer | null;
+}
+export interface EntryNotification {
+  id: string | number;
+  message: string;
+  created_at: string;
+  offer_id: string;
 }

@@ -250,3 +250,79 @@ A public deployment needs an external identity provider and account recovery.
 Mutations require a matching Origin header. Deadlines are ISO timestamps with
 explicit timezone, normalized to UTC. The database enforces deadline ordering,
 capacity bounds and club membership uniqueness.
+
+## Entries, waitlist and offers
+
+A signed-in club member can register for a published event while registration is
+open. When the event is full, joining the waitlist is an explicit action.
+Confirmed entries and active offers both consume capacity. Waiting entries are
+ordered by their creation sequence, including a new position when rejoining.
+
+A freed place is offered to the first eligible waiting entry. An offer lasts up
+through 60 minutes and always expires by registration closure. Acceptance converts
+its reservation to a confirmed place. Decline or expiry cancels that entry and
+allows the next eligible person to receive an offer. The participant can rejoin
+the queue later while registration remains open.
+
+The participant area shows current entries, offer deadlines and an in-app inbox.
+Organizers can inspect the event roster and distinguish confirmed, waiting and
+offered entries. Registration closure cancels outstanding waiting entries and
+offers. Confirmed registrations remain on record.
+
+| Endpoint | Action |
+| --- | --- |
+| `POST /api/events/:id/entries` | Register for an available place |
+| `POST /api/events/:id/waitlist` | Explicitly join the queue |
+| `DELETE /api/events/:id/entries/me` | Withdraw the current entry |
+| `GET /api/me/entries` | Read current participant entry statuses and offers |
+| `POST /api/offers/:id/accept` | Accept an owned, valid offer |
+| `POST /api/offers/:id/decline` | Decline an owned offer |
+| `GET /api/me/notifications` | Read durable in-app offer notifications |
+| `GET /api/organizer/events/:id/entries` | Read the roster with club organizer permissions |
+
+Deadline processing runs on API access and from the scheduled Worker handler.
+The request handlers enforce deadlines even when the scheduled job runs late.
+Local scheduled-handler testing uses Wrangler's `--test-scheduled` option.
+The frontend refreshes entry and offer information every 15 seconds.
+
+Stage 3 verification covers 16 tests across 3 files, including real D1
+transactions, concurrent last-place requests, FIFO promotion, reservation limits,
+offer ownership and expiry, membership loss, repeated processing, closure and the
+Worker scheduled handler. Migration tests use the pinned Wrangler SQL parser.
+The local HTTP workflow and browser registration/cancellation flow were also
+checked on temporary database copies.
+
+## Notification delivery
+
+The scheduled job processes entry deadlines and then dispatches up to 20 due
+notifications through `NotificationProvider`. The current provider is Console.
+`SENT` means that the configured provider completed successfully. With Console,
+this records a mock delivery in Worker logs. Real Telegram and webhook adapters
+can implement the same interface when recipient mapping and credentials are ready.
+
+The existing offer trigger writes notification intent in its original transaction.
+Migration `0004_notification_delivery.sql` adds external-delivery metadata to the
+same rows, including existing notifications. The in-app API continues returning
+all of a user's notifications regardless of delivery status.
+
+Delivery atomically claims rows with a token and a two-minute lease, then sends
+outside the database transaction. Concurrent jobs cannot claim the same unexpired
+lease. Started attempts count toward a maximum of five, including interrupted
+attempts. Provider calls time out after ten seconds. A failed send schedules retries
+in 1, 5, 15 and 60 minutes. The fifth failure is terminal `FAILED`.
+Expired leases are reclaimable. An expired fifth attempt is also finalized as
+`FAILED`, allowing recovery from a crash without leaving a row stuck indefinitely.
+Completion updates are fenced by claim token and lease expiry.
+
+The delivery guarantee is at least once. If a provider accepts a message and the
+Worker stops before persisting `SENT`, a later run may send it again. Payloads
+include a stable `notification:<id>` idempotency key. A future webhook receiver
+should deduplicate this key. Each adapter must honor the supplied AbortSignal.
+Provider failures are isolated per message. Database failures propagate after the
+other claimed messages finish, leaving failed acknowledgements recoverable by lease.
+
+Delivery verification includes 13 D1 integration tests. The full suite passes
+29 tests across 4 files. Coverage includes legacy row defaults, offer-trigger
+creation, parallel claims, retry delays, attempt exhaustion, stale-owner fencing,
+lease recovery, provider timeout, in-app visibility and scheduled job ordering.
+An acknowledgement-write failure is tested separately from provider failures.

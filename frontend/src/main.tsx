@@ -1,18 +1,28 @@
 /// <reference types="vite/client" />
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 
-import type { MeResponse as Session, TemplateRecord as Template, EventRecord as Event } from "../../shared/api";
+import type { MeResponse as Session, TemplateRecord as Template, EventRecord as Event, ParticipantEntry, OrganizerEntry, EntryNotification } from "../../shared/api";
 
-async function api<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, body === undefined ? undefined : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+async function api<T>(path: string, body?: unknown, options: { method?: string; signal?: AbortSignal } = {}): Promise<T> {
+  const response = await fetch(path, {
+    method: options.method ?? (body === undefined ? "GET" : "POST"),
+    signal: options.signal,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error?.message ?? "The request could not be completed.");
   return result;
 }
+
+const activeStatuses = ["CONFIRMED", "WAITLISTED", "OFFERED"];
+const formatTime = (instant: string) => new Date(instant).toLocaleString();
+const entryLabel = (status: string) => ({
+  CONFIRMED: "Confirmed", WAITLISTED: "On the waitlist", OFFERED: "Place offered",
+  WITHDRAWN: "Withdrawn", CANCELLED: "Cancelled",
+})[status] ?? status;
 
 function App() {
   const [session, setSession] = useState<Session>();
@@ -23,20 +33,64 @@ function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [entries, setEntries] = useState<ParticipantEntry[]>([]);
+  const [notifications, setNotifications] = useState<EntryNotification[]>([]);
+  const [rosterEventId, setRosterEventId] = useState("");
+  const [roster, setRoster] = useState<OrganizerEntry[]>([]);
+  const [rosterLoading, setRosterLoading] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  const readController = useRef<AbortController | null>(null);
+  const readGeneration = useRef(0);
+  const mutationInFlight = useRef(false);
   const club = session?.memberships.find((membership) => membership.club_id === clubId);
   const canOrganize = club?.role === "OWNER" || club?.role === "ORGANIZER";
 
-  async function refresh() {
-    const [current, listing] = await Promise.all([
-      api<Session>("/api/me"), api<{ events: Event[] }>("/api/events"),
-    ]);
-    setSession(current);
-    setEvents(listing.events);
-    setClubId((selected) => current.memberships.some((item) => item.club_id === selected)
-      ? selected : current.memberships[0]?.club_id ?? "");
-  }
+  const refresh = useCallback(async () => {
+    readController.current?.abort();
+    const controller = new AbortController();
+    readController.current = controller;
+    const generation = ++readGeneration.current;
+    const options = { signal: controller.signal };
+    try {
+      const [current, listing] = await Promise.all([
+        api<Session>("/api/me", undefined, options),
+        api<{ events: Event[] }>("/api/events", undefined, options),
+      ]);
+      const [own, inbox] = current.user ? await Promise.all([
+        api<{ entries: ParticipantEntry[] }>("/api/me/entries", undefined, options),
+        api<{ notifications: EntryNotification[] }>("/api/me/notifications", undefined, options),
+      ]) : [{ entries: [] }, { notifications: [] }];
+      if (controller.signal.aborted || generation !== readGeneration.current) return;
+      setSession(current);
+      setEvents(listing.events);
+      setEntries(own.entries);
+      setNotifications(inbox.notifications);
+      setClubId((selected) => current.memberships.some((item) => item.club_id === selected)
+        ? selected : current.memberships[0]?.club_id ?? "");
+      setRosterEventId((selected) => listing.events.some((event) => event.id === selected &&
+        current.memberships.some((membership) => membership.club_id === event.club_id &&
+          ["OWNER", "ORGANIZER"].includes(membership.role))) ? selected : "");
+      setNow(Date.now());
+      setRevision((value) => value + 1);
+    } catch (cause) {
+      if (!controller.signal.aborted && generation === readGeneration.current) throw cause;
+    }
+  }, []);
 
-  useEffect(() => { void refresh().catch((cause) => setError(cause.message)); }, []);
+  useEffect(() => {
+    const update = () => { void refresh().catch((cause) => setError(cause.message)); };
+    update();
+    const interval = window.setInterval(() => {
+      setNow(Date.now());
+      if (!mutationInFlight.current) update();
+    }, 15000);
+    return () => {
+      window.clearInterval(interval);
+      readController.current?.abort();
+      readGeneration.current++;
+    };
+  }, [refresh]);
 
   useEffect(() => {
     let active = true;
@@ -48,19 +102,43 @@ function App() {
       }).catch((cause) => { if (active) setError(cause.message); });
     }
     return () => { active = false; };
-  }, [clubId, canOrganize]);
+  }, [clubId, canOrganize, session?.user?.id]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setRoster([]);
+    if (!rosterEventId || !session?.user) {
+      setRosterLoading(false);
+      return () => controller.abort();
+    }
+    setRosterLoading(true);
+    void api<{ entries: OrganizerEntry[] }>(`/api/organizer/events/${rosterEventId}/entries`, undefined, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setRoster(result.entries); })
+      .catch((cause) => { if (!controller.signal.aborted) setError(cause.message); })
+      .finally(() => { if (!controller.signal.aborted) setRosterLoading(false); });
+    return () => controller.abort();
+  }, [rosterEventId, session?.user?.id, revision]);
 
   async function perform(action: () => Promise<void>, success: string) {
+    if (mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    readController.current?.abort();
+    readGeneration.current++;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       await action();
-      await refresh();
       setNotice(success);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Please try again.");
+    }
+    try {
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not refresh the event list.");
     } finally {
+      mutationInFlight.current = false;
       setBusy(false);
     }
   }
@@ -99,7 +177,7 @@ function App() {
         <section>
           <h2>Your clubs</h2>
           <p className="identity">Your user ID <code>{session.user.id}</code></p>
-          {session.memberships.length > 0 && <label>Current club<select value={clubId} onChange={(event) => setClubId(event.target.value)}>
+          {session.memberships.length > 0 && <label>Current club<select disabled={busy} value={clubId} onChange={(event) => setClubId(event.target.value)}>
             {session.memberships.map((item) => <option key={item.club_id} value={item.club_id}>{item.name} ({item.role.toLowerCase()})</option>)}
           </select></label>}
           <details><summary>Create a club</summary>
@@ -157,19 +235,89 @@ function App() {
           </form>}
         </section>}
       </>}
+      {session?.user && <section id="my-entries">
+        <h2>My entries</h2>
+        {entries.length === 0 && <p>You have no tournament entries yet.</p>}
+        <div className="entries">{entries.map((entry) => {
+          const event = events.find((item) => item.id === entry.event_id);
+          const registrationOpen = event?.status === "PUBLISHED" && !event.registration_closed &&
+            Date.parse(event.registration_closes_at) > now;
+          const offerActive = entry.status === "OFFERED" && entry.offer &&
+            Date.parse(entry.offer.expires_at) > now && registrationOpen;
+          return <article key={entry.id}>
+            <h3>{entry.event_title}</h3>
+            <p className="entry-status">{entryLabel(entry.status)}</p>
+            {entry.status === "WAITLISTED" && <p>You will receive an offer here if a place becomes available.</p>}
+            {entry.offer && entry.status === "OFFERED" && <>
+              <p>Accept before <time dateTime={entry.offer.expires_at}>{formatTime(entry.offer.expires_at)}</time>.</p>
+              {!offerActive && <p>This offer is no longer available.</p>}
+              <div className="actions">
+                <button disabled={busy || !offerActive} onClick={() => {
+                  void perform(async () => { await api(`/api/offers/${entry.offer!.id}/accept`, {}); }, "Your place is confirmed.");
+                }}>Accept place</button>
+                <button className="secondary" disabled={busy || !offerActive} onClick={() => {
+                  void perform(async () => { await api(`/api/offers/${entry.offer!.id}/decline`, {}); }, "Offer declined.");
+                }}>Decline offer</button>
+              </div>
+            </>}
+            {activeStatuses.includes(entry.status) && <button className="secondary" disabled={busy || !registrationOpen} onClick={() => {
+              void perform(async () => { await api(`/api/events/${entry.event_id}/entries/me`, undefined, { method: "DELETE" }); }, "Entry cancelled.");
+            }}>Cancel entry</button>}
+          </article>;
+        })}</div>
+      </section>}
+      {session?.user && notifications.length > 0 && <section>
+        <h2>Notifications</h2>
+        <a href="#my-entries">View my entries and offers</a>
+        <ul className="notifications">{notifications.map((item) => <li key={item.id}>
+          <p>{item.message}</p><time dateTime={item.created_at}>{formatTime(item.created_at)}</time>
+        </li>)}</ul>
+      </section>}
       <section>
         <h2>Events</h2>
         {events.length === 0 && <p>No events available yet.</p>}
-        <div className="events">{events.map((item) => <article key={item.id}>
+        <div className="events">{events.map((item) => {
+          const isMember = session?.memberships.some((membership) => membership.club_id === item.club_id);
+          const ownEntry = entries.find((entry) => entry.event_id === item.id);
+          const hasEntry = ownEntry && activeStatuses.includes(ownEntry.status);
+          const registrationOpen = item.status === "PUBLISHED" && !item.registration_closed && Date.parse(item.registration_closes_at) > now;
+          const hasSpace = (item.confirmed_count ?? 0) + (item.offered_count ?? 0) < item.capacity;
+          const canManage = session?.memberships.some((membership) => membership.club_id === item.club_id && ["OWNER", "ORGANIZER"].includes(membership.role));
+          return <article key={item.id}>
           <h3>{item.title}</h3>
           <p>{item.venue} · {item.capacity} places</p>
           <p>Starts {new Date(item.starts_at).toLocaleString()}</p>
-          <p>{item.status === "DRAFT" ? "Draft" : "Published"}</p>
+          <p>{item.status === "DRAFT" ? "Draft" : registrationOpen ? "Registration open" : "Registration closed"}</p>
+          {item.status !== "DRAFT" && <>
+            <p>{item.confirmed_count ?? 0} confirmed · {item.offered_count ?? 0} reserved offers · {item.waitlisted_count ?? 0} waiting</p>
+            <p>Registration closes {formatTime(item.registration_closes_at)}</p>
+            {registrationOpen && session?.user && !isMember && <p>Club membership is required to enter. Contact the club organizer.</p>}
+            {hasEntry && <p>Your entry — {entryLabel(ownEntry.status)}</p>}
+            {registrationOpen && isMember && !hasEntry && <button disabled={busy} onClick={() => {
+              void perform(async () => { await api(`/api/events/${item.id}/${hasSpace ? "entries" : "waitlist"}`, {}); }, hasSpace ? "Your place is confirmed." : "You joined the waitlist.");
+            }}>{hasSpace ? "Register" : "Join waitlist"}</button>}
+          </>}
           {item.status === "DRAFT" && session?.memberships.some((membership) => membership.club_id === item.club_id && ["OWNER", "ORGANIZER"].includes(membership.role)) && <button disabled={busy} onClick={() => {
             void perform(async () => { await api(`/api/events/${item.id}/publish`, {}); }, "Event published.");
           }}>Publish event</button>}
-        </article>)}</div>
+          {canManage && <button className="secondary" disabled={busy} onClick={() => setRosterEventId(item.id)}>View entrants and waitlist</button>}
+        </article>;
+        })}</div>
       </section>
+      {rosterEventId && session?.user && <section>
+        <h2>Entrants — {events.find((item) => item.id === rosterEventId)?.title}</h2>
+        <button className="secondary" onClick={() => setRosterEventId("")}>Close entrants</button>
+        {rosterLoading ? <p role="status">Loading entrants…</p> : <>
+          {roster.length === 0 && <p>No entries yet.</p>}
+          {(["CONFIRMED", "OFFERED", "WAITLISTED"] as const).map((status) => <div key={status}>
+            <h3>{entryLabel(status)}</h3>
+            <ul className="roster">{roster.filter((entry) => entry.status === status).map((entry) => <li key={entry.id}>
+              <span>{entry.user_name}</span>
+              {entry.offer && <time dateTime={entry.offer.expires_at}>Offer ends {formatTime(entry.offer.expires_at)}</time>}
+            </li>)}</ul>
+          </div>)}
+        </>}
+      </section>}
     </main>
   );
 }

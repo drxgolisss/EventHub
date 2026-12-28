@@ -1,3 +1,4 @@
+import { runScheduledJobs } from "./jobs/scheduled";
 import { application, HttpError } from "./modules/application";
 import { healthPath, type ApiErrorResponse, type HealthResponse } from "../../shared/api";
 
@@ -42,5 +43,8 @@ export default {
 
     const body: HealthResponse = { status: "ok" };
     return Response.json(body, { headers: { "Cache-Control": "no-store" } });
+  },
+  async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
+    context.waitUntil(runScheduledJobs(env.DB));
   },
 } satisfies ExportedHandler<Env>;

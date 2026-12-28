@@ -1,3 +1,4 @@
+import { entryRoutes, isEntryRoute, processDeadlines } from "./entries";
 import type { ApiErrorResponse } from "../../../shared/api";
 export interface AppEnv { DB: D1Database; LOCAL_AUTH_ENABLED?: string }
 export class HttpError extends Error {
@@ -65,9 +66,14 @@ export async function application(request: Request, env: AppEnv): Promise<Respon
     if (token) await env.DB.prepare("DELETE FROM sessions WHERE token=?").bind(token).run();
     return json({ok:true},200,{"Set-Cookie":cookie(request,"",0)});
   }
+  if (isEntryRoute(path)) {
+    if (!user) fail(401,"UNAUTHENTICATED","Sign in to continue.");
+    return entryRoutes(request,env,user.id);
+  }
   if (path === "/api/events" && method === "GET") {
-    const rows = await env.DB.prepare("SELECT e.* FROM events e WHERE status='PUBLISHED' OR EXISTS(SELECT 1 FROM memberships m WHERE m.club_id=e.club_id AND m.user_id=? AND m.role IN ('OWNER','ORGANIZER')) ORDER BY starts_at,id").bind(user?.id ?? "").all();
-    return json({events:rows.results});
+    await processDeadlines(env.DB);
+    const rows = await env.DB.prepare("SELECT e.*, (e.status='PUBLISHED' AND e.registration_closes_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')) AS registration_closed, (SELECT COUNT(*) FROM entries n WHERE n.event_id=e.id AND n.status='CONFIRMED') AS confirmed_count, (SELECT COUNT(*) FROM entries n WHERE n.event_id=e.id AND n.status='OFFERED') AS offered_count, (SELECT COUNT(*) FROM entries n WHERE n.event_id=e.id AND n.status='WAITLISTED') AS waitlisted_count FROM events e WHERE status='PUBLISHED' OR EXISTS(SELECT 1 FROM memberships m WHERE m.club_id=e.club_id AND m.user_id=? AND m.role IN ('OWNER','ORGANIZER')) ORDER BY starts_at,id").bind(user?.id ?? "").all();
+    return json({events:rows.results.map(row=>({...row,registration_closed:Boolean(row.registration_closed)}))});
   }
   const known = path === "/api/clubs" || path === "/api/events" || /^\/api\/clubs\/[^/]+\/(members|templates)$/.test(path) || /^\/api\/events\/[^/]+\/publish$/.test(path);
   if (!known) fail(404,"NOT_FOUND","API route not found.");

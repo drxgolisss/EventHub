@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { applyMigrations } from "./migrations";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import worker from "../src/index";
@@ -13,11 +13,7 @@ let db: Awaited<ReturnType<typeof runtime.getD1Database>>;
 
 beforeAll(async () => {
   db = await runtime.getD1Database("DB");
-  for (const name of ["0001_clubs.sql", "0002_events.sql"]) {
-    const sql = await readFile(new URL("../migrations/" + name, import.meta.url), "utf8");
-    const statements = sql.split(";").map(part => part.trim()).filter(Boolean);
-    await db.batch(statements.map(statement => db.prepare(statement)));
-  }
+  await applyMigrations(db);
 }, 20000);
 afterAll(async () => { await runtime.dispose(); });
 
