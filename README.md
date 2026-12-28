@@ -1,5 +1,8 @@
 # Event Hub
 
+For the production infrastructure, mobile release and future club subscriptions
+plan, see [the infrastructure roadmap](docs/infrastructure-roadmap.md).
+
 Event Hub helps university sports clubs run recurring tournaments from registration
 to published standings. Its first proposed pilot is a singles tournament: a player
 can register, join a waitlist when the event is full, accept a temporary offer for
