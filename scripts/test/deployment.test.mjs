@@ -66,21 +66,53 @@ test("smoke target cannot accidentally select production while staging is select
   }
 });
 
-function responses({ sha = revision, environment = "staging", login = false, html = true } = {}) {
+const scriptPath = "/assets/index-abc.js";
+const stylesheetPath = "/assets/index-def.css";
+const entryScript = `<script src="${scriptPath}" type="module" crossorigin></script>`;
+const entryStylesheet = `<link href='${stylesheetPath}' rel='stylesheet' crossorigin>`;
+const frontend = `${entryScript}${entryStylesheet}<div id="root"></div>`;
+
+function responses({ sha = revision, environment = "staging", login = false, html = frontend, assets = {} } = {}) {
   return async input => {
     const path = new URL(input).pathname;
     if (path === "/api/health") return Response.json({ status: "ok" }, { headers: { "X-EventHub-Revision": sha, "X-EventHub-Environment": environment } });
     if (path === "/api/me") return Response.json({ user: null, localLoginEnabled: login });
-    return new Response(html ? '<div id="root"></div>' : "wrong assets", { headers: { "Content-Type": "text/html" } });
+    if (path === "/") return new Response(html, { headers: { "Content-Type": "text/html" } });
+    if (Object.hasOwn(assets, path)) return assets[path];
+    if (path === scriptPath) return new Response("export {};", { headers: { "Content-Type": "application/javascript; charset=utf-8" } });
+    if (path === stylesheetPath) return new Response("body {}", { headers: { "Content-Type": "text/css" } });
+    return new Response(null, { status: 404 });
   };
 }
 
-test("smoke checks detect stale revisions, wrong environments, test login and broken assets", async () => {
+test("smoke checks detect stale revisions, wrong environments, test login and wrong HTML", async () => {
   const url = "https://event-hub-staging.example.workers.dev";
   await smoke(url, "staging", revision, responses());
-  for (const change of [{ sha: "b".repeat(40) }, { environment: "production" }, { login: true }, { html: false }]) {
+  for (const change of [{ sha: "b".repeat(40) }, { environment: "production" }, { login: true }, { html: "wrong HTML" }]) {
     await assert.rejects(smoke(url, "staging", revision, responses(change)));
   }
+});
+
+test("frontend smoke requires both JavaScript and CSS references and working asset responses", async () => {
+  const url = "https://event-hub-staging.example.workers.dev";
+  for (const tag of [entryScript, entryStylesheet]) {
+    await assert.rejects(smoke(url, "staging", revision, responses({ html: frontend.replace(tag, "") })),
+      /missing a JavaScript module or stylesheet/);
+  }
+  for (const [path, contentType, error] of [
+    [scriptPath, "text/javascript", /JavaScript check failed/],
+    [stylesheetPath, "text/css", /CSS check failed/],
+  ]) {
+    for (const response of [
+      new Response(null, { status: 404 }),
+      new Response(frontend, { headers: { "Content-Type": "text/html" } }),
+      new Response(" ", { headers: { "Content-Type": contentType } }),
+    ]) {
+      await assert.rejects(smoke(url, "staging", revision, responses({ assets: { [path]: response } })), error);
+    }
+  }
+  const html = frontend.replace(scriptPath, `https://other.example${scriptPath}`);
+  await assert.rejects(smoke(url, "staging", revision, responses({ html })), /JavaScript URL must be on the deployment origin/);
 });
 
 test("missing recovery evidence or a failed migration prevents Worker deployment", async () => {
