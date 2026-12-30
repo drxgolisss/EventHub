@@ -112,3 +112,51 @@ test("club roles, template snapshots and publication follow the organizer workfl
   expect((await request(`/api/events/${eventId}/publish`, "POST", undefined, owner.cookie)).status).toBe(409);
   expect((await (await request("/api/events")).json()).events).toContainEqual(expect.objectContaining({id:eventId,status:"PUBLISHED"}));
 });
+
+test("publishing checks the current organizer role at the write", async () => {
+  const owner = await login("Club owner");
+  const organizer = await login("Club organizer");
+  const club = await request("/api/clubs", "POST", { name: "Racing Club", timezone: "UTC" }, owner.cookie);
+  const clubId = (await club.json()).id;
+  const membersPath = `/api/clubs/${clubId}/members`;
+  const template = await request(`/api/clubs/${clubId}/templates`, "POST", { name: "Singles", capacity: 16 }, owner.cookie);
+  const event = await request("/api/events", "POST", draft(clubId, (await template.json()).id), owner.cookie);
+  expect(event.status).toBe(201);
+  const eventId = (await event.json()).id;
+  expect((await request(membersPath, "POST", { userId: organizer.user.id, role: "ORGANIZER" }, owner.cookie)).status).toBe(200);
+
+  let demoted = false;
+  const database = new Proxy(db, {
+    get(target, key) {
+      if (key !== "prepare") {
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return (sql: string) => {
+        const statement = target.prepare(sql);
+        if (demoted || !sql.startsWith("SELECT role FROM memberships")) return statement;
+        return {
+          bind(...values: unknown[]) {
+            return {
+              async first() {
+                const permission = await statement.bind(...values).first();
+                const response = await request(membersPath, "POST", { userId: organizer.user.id, role: "MEMBER" }, owner.cookie);
+                expect(response.status).toBe(200);
+                demoted = true;
+                return permission;
+              },
+            };
+          },
+        };
+      };
+    },
+  });
+  const publish = await worker.fetch(new Request(`${origin}/api/events/${eventId}/publish`, {
+    method: "POST",
+    headers: { Origin: origin, Cookie: organizer.cookie },
+  }), { DB: database });
+  expect(demoted).toBe(true);
+  expect(publish.status).toBe(403);
+  expect(await db.prepare("SELECT status FROM events WHERE id = ?").bind(eventId).first())
+    .toEqual({ status: "DRAFT" });
+});

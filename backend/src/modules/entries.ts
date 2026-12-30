@@ -167,22 +167,28 @@ export async function entryRoutes(
 
   const roster = path.match(/^\/api\/organizer\/events\/([^/]+)\/entries$/);
   if (roster && request.method === "GET") {
-    const allowed = await db.prepare(`
+    const permission = db.prepare(`
       SELECT 1 FROM events e JOIN memberships m ON m.club_id = e.club_id
       WHERE e.id = ? AND m.user_id = ? AND m.role IN ('OWNER', 'ORGANIZER')
-    `).bind(roster[1], userId).first();
-    if (!allowed) {
+    `).bind(roster[1], userId);
+    if (!await permission.first()) {
       throw new HttpError(403, "FORBIDDEN", "Organizer access to this club is required.");
     }
     await processDeadlines(db, now);
-    const rows = await db.prepare(`
-      SELECT ${entryColumns} ${entryJoin} WHERE n.event_id = ?
-        AND NOT EXISTS (
-          SELECT 1 FROM entries newer WHERE newer.event_id = n.event_id
-            AND newer.user_id = n.user_id AND newer.id > n.id
-        )
-      ORDER BY n.id
-    `).bind(roster[1]).all<EntryRow>();
+    const [currentPermission, rows] = await db.batch<EntryRow>([
+      permission,
+      db.prepare(`
+        SELECT ${entryColumns} ${entryJoin} WHERE n.event_id = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM entries newer WHERE newer.event_id = n.event_id
+              AND newer.user_id = n.user_id AND newer.id > n.id
+          )
+        ORDER BY n.id
+      `).bind(roster[1]),
+    ]);
+    if (!currentPermission.results.length) {
+      throw new HttpError(403, "FORBIDDEN", "Organizer access to this club is required.");
+    }
     return json({ entries: rows.results.map(present) });
   }
 

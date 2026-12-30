@@ -35,9 +35,14 @@ async function identity(request: Request, env: AppEnv) {
   return env.DB.prepare("SELECT u.id,u.name FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token=? AND s.expires_at>?")
     .bind(token, new Date().toISOString()).first<{id:string;name:string}>();
 }
-async function role(env: AppEnv, clubId: string, userId: string, allowed: string[]) {
-  const row = await env.DB.prepare("SELECT role FROM memberships WHERE club_id=? AND user_id=?").bind(clubId,userId).first<{role:string}>();
+function clubRole(db: D1Database, clubId: string, userId: string) {
+  return db.prepare("SELECT role FROM memberships WHERE club_id = ? AND user_id = ?").bind(clubId, userId);
+}
+function requireRole(row: { role: string } | null | undefined, allowed: string[]) {
   if (!row || !allowed.includes(row.role)) fail(403,"FORBIDDEN","Club permission is required.");
+}
+async function role(env: AppEnv, clubId: string, userId: string, allowed: string[]) {
+  requireRole(await clubRole(env.DB, clubId, userId).first<{ role: string }>(), allowed);
 }
 export async function application(request: Request, env: AppEnv): Promise<Response> {
   const path = new URL(request.url).pathname;
@@ -91,11 +96,15 @@ export async function application(request: Request, env: AppEnv): Promise<Respon
   const clubRoute = path.match(/^\/api\/clubs\/([^/]+)\/(members|templates)$/);
   if (clubRoute) {
     const [,clubId,resource] = clubRoute;
-    await role(env,clubId,user.id,resource === "members" ? ["OWNER"] : ["OWNER","ORGANIZER"]);
     if (resource === "templates" && method === "GET") {
-      const rows = await env.DB.prepare("SELECT * FROM templates WHERE club_id=? ORDER BY name,id").bind(clubId).all<{id:string;settings:string}>();
-      return json({templates:rows.results.map(row=>({...row,settings:JSON.parse(row.settings)}))});
+      const [permission, rows] = await env.DB.batch<Record<string, unknown>>([
+        clubRole(env.DB, clubId, user.id),
+        env.DB.prepare("SELECT * FROM templates WHERE club_id=? ORDER BY name,id").bind(clubId),
+      ]);
+      requireRole(permission.results[0] as { role: string } | undefined, ["OWNER", "ORGANIZER"]);
+      return json({templates:rows.results.map(row=>({...row,settings:JSON.parse(row.settings as string)}))});
     }
+    await role(env,clubId,user.id,resource === "members" ? ["OWNER"] : ["OWNER","ORGANIZER"]);
     if (method === "POST") {
       const data = await body(request);
       if (resource === "members") {
@@ -103,11 +112,21 @@ export async function application(request: Request, env: AppEnv): Promise<Respon
         if (!["MEMBER","ORGANIZER"].includes(String(data.role))) fail(400,"INVALID_INPUT","Invalid member role.");
         if (!await env.DB.prepare("SELECT id FROM users WHERE id=?").bind(memberId).first()) fail(404,"NOT_FOUND","User not found.");
         if (memberId === user.id) fail(409,"CONFLICT","The owner role cannot be changed here.");
-        await env.DB.prepare("INSERT INTO memberships(club_id,user_id,role) VALUES (?,?,?) ON CONFLICT(club_id,user_id) DO UPDATE SET role=excluded.role WHERE memberships.role!='OWNER'").bind(clubId,memberId,data.role).run();
+        const result = await env.DB.prepare(`
+          INSERT INTO memberships(club_id, user_id, role)
+          SELECT club_id, ?, ? FROM memberships WHERE club_id = ? AND user_id = ? AND role = 'OWNER'
+          ON CONFLICT(club_id, user_id) DO UPDATE SET role = excluded.role WHERE memberships.role != 'OWNER'
+        `).bind(memberId, data.role, clubId, user.id).run();
+        if (!result.meta.changes) await role(env, clubId, user.id, ["OWNER"]);
         return json({ok:true});
       }
       const id = crypto.randomUUID();
-      await env.DB.prepare("INSERT INTO templates(id,club_id,name,settings) VALUES (?,?,?,?)").bind(id,clubId,text(data.name,"Template name"),JSON.stringify({capacity:capacity(data.capacity)})).run();
+      const result = await env.DB.prepare(`
+        INSERT INTO templates(id, club_id, name, settings)
+        SELECT ?, club_id, ?, ? FROM memberships
+        WHERE club_id = ? AND user_id = ? AND role IN ('OWNER', 'ORGANIZER')
+      `).bind(id, text(data.name,"Template name"), JSON.stringify({capacity:capacity(data.capacity)}), clubId, user.id).run();
+      if (!result.meta.changes) fail(403,"FORBIDDEN","Club permission is required.");
       return json({id},201);
     }
   }
@@ -119,8 +138,15 @@ export async function application(request: Request, env: AppEnv): Promise<Respon
     const registration = instant(data.registrationClosesAt), checkIn = instant(data.checkInClosesAt), starts = instant(data.startsAt);
     if (!(registration > new Date().toISOString() && registration <= checkIn && checkIn < starts)) fail(400,"INVALID_INPUT","Deadlines must follow registration, check-in, then start.");
     const id = crypto.randomUUID();
-    await env.DB.prepare("INSERT INTO events(id,club_id,template_id,template_snapshot,title,venue,capacity,registration_closes_at,check_in_closes_at,starts_at,status) VALUES (?,?,?,?,?,?,?,?,?,?,'DRAFT')")
-      .bind(id,clubId,template.id,JSON.stringify({version:template.version,settings:JSON.parse(template.settings)}),text(data.title,"Title"),text(data.venue,"Venue",200),capacity(data.capacity ?? JSON.parse(template.settings).capacity),registration,checkIn,starts).run();
+    const result = await env.DB.prepare(`
+      INSERT INTO events(id, club_id, template_id, template_snapshot, title, venue, capacity,
+        registration_closes_at, check_in_closes_at, starts_at, status)
+      SELECT ?, club_id, ?, ?, ?, ?, ?, ?, ?, ?, 'DRAFT' FROM memberships
+      WHERE club_id = ? AND user_id = ? AND role IN ('OWNER', 'ORGANIZER')
+    `).bind(id, template.id, JSON.stringify({version:template.version,settings:JSON.parse(template.settings)}),
+      text(data.title,"Title"), text(data.venue,"Venue",200), capacity(data.capacity ?? JSON.parse(template.settings).capacity),
+      registration, checkIn, starts, clubId, user.id).run();
+    if (!result.meta.changes) fail(403,"FORBIDDEN","Club permission is required.");
     return json({id},201);
   }
   const publish = path.match(/^\/api\/events\/([^/]+)\/publish$/);
@@ -128,8 +154,18 @@ export async function application(request: Request, env: AppEnv): Promise<Respon
     const event = await env.DB.prepare("SELECT club_id FROM events WHERE id=?").bind(publish[1]).first<{club_id:string}>();
     if (!event) fail(404,"NOT_FOUND","Event not found.");
     await role(env,event.club_id,user.id,["OWNER","ORGANIZER"]);
-    const result = await env.DB.prepare("UPDATE events SET status='PUBLISHED' WHERE id=? AND status='DRAFT' AND registration_closes_at>?").bind(publish[1],new Date().toISOString()).run();
-    if (!result.meta.changes) fail(409,"CONFLICT","Only a draft with future registration deadline can be published.");
+    const result = await env.DB.prepare(`
+      UPDATE events SET status = 'PUBLISHED'
+      WHERE id = ? AND status = 'DRAFT' AND registration_closes_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        AND EXISTS (
+          SELECT 1 FROM memberships m WHERE m.club_id = events.club_id
+            AND m.user_id = ? AND m.role IN ('OWNER', 'ORGANIZER')
+        )
+    `).bind(publish[1], user.id).run();
+    if (!result.meta.changes) {
+      await role(env, event.club_id, user.id, ["OWNER", "ORGANIZER"]);
+      fail(409,"CONFLICT","Only a draft with future registration deadline can be published.");
+    }
     return json({ok:true});
   }
   return fail(405,"METHOD_NOT_ALLOWED","Method not allowed.");
